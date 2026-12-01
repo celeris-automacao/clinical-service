@@ -12,6 +12,7 @@ import {
   professionalLunchBreaksTable,
   appointmentsTable,
   appointmentReviewsTable,
+  checkInsTable,
   staffEventsTable,
   type Appointment as AppointmentRow,
 } from "@workspace/db";
@@ -191,11 +192,25 @@ async function resolveCallerClinicId(
 
 async function buildAppointmentResponse(appt: AppointmentRow) {
   const [patientRow] = await db
-    .select({ name: usersTable.name })
+    .select({ name: usersTable.name, programStatus: patientsTable.programStatus })
     .from(patientsTable)
     .innerJoin(usersTable, eq(usersTable.id, patientsTable.userId))
     .where(eq(patientsTable.id, appt.patientId))
     .limit(1);
+  let patientStatus: "active" | "inactive" | "former" = "inactive";
+  if (patientRow?.programStatus === "former") {
+    patientStatus = "former";
+  } else {
+    const startOfWeek = new Date();
+    startOfWeek.setDate(startOfWeek.getDate() - startOfWeek.getDay());
+    const startOfWeekIso = startOfWeek.toISOString().split("T")[0];
+    const [recent] = await db
+      .select({ id: checkInsTable.id })
+      .from(checkInsTable)
+      .where(and(eq(checkInsTable.patientId, appt.patientId), sql`${checkInsTable.date} >= ${startOfWeekIso}`))
+      .limit(1);
+    if (recent) patientStatus = "active";
+  }
   const [doctorRow] = await db
     .select({ name: usersTable.name, consultationPrice: doctorsTable.consultationPrice })
     .from(doctorsTable)
@@ -228,6 +243,7 @@ async function buildAppointmentResponse(appt: AppointmentRow) {
     id: appt.id,
     patientId: appt.patientId,
     patientName: patientRow?.name ?? "",
+    patientStatus,
     doctorId: appt.doctorId,
     doctorName: doctorRow?.name ?? "",
     clinicId: appt.clinicId,
