@@ -30,8 +30,19 @@ export interface PatientResponseBase {
   addressCity: string | null;
   addressState: string | null;
   addressZip: string | null;
+  gender: string | null;
+  maritalStatus: string | null;
+  partnerInfo: string | null;
+  skinColor: string | null;
+  birthplace: string | null;
+  educationLevel: string | null;
+  profession: string | null;
+  referralSource: string | null;
   paymentType?: string | null;
   insuranceName?: string | null;
+  programStatus: string;
+  programEndedAt: string | null;
+  programEndReason: string | null;
   startWeight: number;
   targetWeight: number | null;
   proposedTargetWeight: number | null;
@@ -48,6 +59,8 @@ export interface PatientResponseBase {
     id: number;
     userId: number;
     name: string;
+    email: string;
+    phone: string | null;
     avatarUrl: string | null;
     specialty: string;
     consultationPrice: string | null;
@@ -74,6 +87,9 @@ export type PatientAdministrativeResponse = Pick<
   | "isTemporaryPassword"
   | "temporaryPasswordExpiresAt"
   | "clinicId"
+  | "programStatus"
+  | "programEndedAt"
+  | "programEndReason"
 > & {
   status: {
     isTemporaryPassword: boolean;
@@ -112,6 +128,9 @@ export function serializePatientResponse(
     id: patient.id,
     userId: patient.userId,
     clinicId: patient.clinicId ?? null,
+    programStatus: patient.programStatus,
+    programEndedAt: patient.programEndedAt,
+    programEndReason: patient.programEndReason,
     name: patient.name,
     email: patient.email,
     avatarUrl: patient.avatarUrl,

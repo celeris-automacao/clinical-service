@@ -1,6 +1,6 @@
 import { Router } from "express";
 import { eq, sql, desc, inArray, and, ne } from "drizzle-orm";
-import { db, patientsTable, doctorsTable, patientDoctorsTable, usersTable, checkInsTable, weightEntriesTable, xpEntriesTable, sabotageNotesTable, staffEventsTable, patientClinicsTable } from "@workspace/db";
+import { db, patientsTable, doctorsTable, patientDoctorsTable, usersTable, checkInsTable, weightEntriesTable, xpEntriesTable, sabotageNotesTable, staffEventsTable, patientClinicsTable, appointmentsTable } from "@workspace/db";
 import { requireAuth, isError, resolveCallerClinicId } from "../lib/auth-helpers";
 
 const router = Router();
@@ -231,13 +231,153 @@ router.get("/clinic/dashboard", async (req, res): Promise<void> => {
   });
 });
 
+// Per-professional management view for the clinic owner: caseload, engagement,
+// agenda and revenue for each professional.
+router.get("/clinic/professionals-overview", async (req, res): Promise<void> => {
+  const authResult = await requireAuth(req);
+  if (isError(authResult)) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+  if (authResult.user.role !== "clinic_owner") {
+    res.status(403).json({ error: "Access denied" });
+    return;
+  }
+  const clinicId = await resolveCallerClinicId(authResult.user, authResult.clinicId);
+  if (!clinicId) {
+    res.status(403).json({ error: "Usuário não vinculado a nenhuma clínica." });
+    return;
+  }
+
+  const now = new Date();
+  const iso = (d: Date) => d.toISOString().split("T")[0];
+  const startOfWeek = new Date(now);
+  startOfWeek.setDate(now.getDate() - now.getDay());
+  const weekStr = iso(startOfWeek);
+  const today = iso(now);
+  const in7 = iso(new Date(now.getTime() + 7 * 86400000));
+  const ago30 = iso(new Date(now.getTime() - 30 * 86400000));
+
+  const doctors = await db
+    .select({
+      doctorId: doctorsTable.id,
+      name: usersTable.name,
+      avatarUrl: usersTable.avatarUrl,
+      specialty: doctorsTable.specialty,
+    })
+    .from(doctorsTable)
+    .innerJoin(usersTable, eq(usersTable.id, doctorsTable.userId))
+    .where(eq(doctorsTable.clinicId, clinicId));
+
+  const links = await db
+    .select({
+      doctorId: patientDoctorsTable.doctorId,
+      patientId: patientDoctorsTable.patientId,
+      programStatus: patientsTable.programStatus,
+      startWeight: patientsTable.startWeight,
+    })
+    .from(patientDoctorsTable)
+    .innerJoin(doctorsTable, eq(doctorsTable.id, patientDoctorsTable.doctorId))
+    .innerJoin(patientsTable, eq(patientsTable.id, patientDoctorsTable.patientId))
+    .innerJoin(
+      patientClinicsTable,
+      and(eq(patientClinicsTable.patientId, patientsTable.id), eq(patientClinicsTable.clinicId, clinicId))
+    )
+    .where(eq(doctorsTable.clinicId, clinicId));
+
+  const patientIds = [...new Set(links.map((l) => l.patientId))];
+  const activeRows = patientIds.length
+    ? await db
+        .selectDistinct({ patientId: checkInsTable.patientId })
+        .from(checkInsTable)
+        .where(and(inArray(checkInsTable.patientId, patientIds), sql`${checkInsTable.date} >= ${weekStr}`))
+    : [];
+  const activeIds = new Set(activeRows.map((r) => r.patientId));
+
+  const latestWeights = patientIds.length
+    ? await db
+        .select({
+          patientId: weightEntriesTable.patientId,
+          weightKg: weightEntriesTable.weightKg,
+          date: weightEntriesTable.date,
+        })
+        .from(weightEntriesTable)
+        .where(inArray(weightEntriesTable.patientId, patientIds))
+        .orderBy(desc(weightEntriesTable.date))
+    : [];
+  const latestByPatient = new Map<number, number>();
+  for (const w of latestWeights) {
+    if (!latestByPatient.has(w.patientId)) latestByPatient.set(w.patientId, Number(w.weightKg));
+  }
+
+  const appts = await db
+    .select({
+      doctorId: appointmentsTable.doctorId,
+      date: appointmentsTable.date,
+      status: appointmentsTable.status,
+      isPaid: appointmentsTable.isPaid,
+      amountCharged: appointmentsTable.amountCharged,
+    })
+    .from(appointmentsTable)
+    .where(and(eq(appointmentsTable.clinicId, clinicId), sql`${appointmentsTable.date} >= ${ago30}`));
+
+  const professionals = doctors.map((d) => {
+    const mine = links.filter((l) => l.doctorId === d.doctorId);
+    const current = mine.filter((l) => l.programStatus !== "former");
+    const active = current.filter((l) => activeIds.has(l.patientId)).length;
+    const former = mine.length - current.length;
+
+    let lossSum = 0;
+    let lossCount = 0;
+    for (const l of current) {
+      const latest = latestByPatient.get(l.patientId);
+      if (latest === undefined) continue;
+      const loss = Number(l.startWeight) - latest;
+      if (loss > 0) {
+        lossSum += loss;
+        lossCount++;
+      }
+    }
+
+    const dAppts = appts.filter((a) => a.doctorId === d.doctorId);
+    const completed = dAppts.filter((a) => a.status === "completed");
+    const cancelled = dAppts.filter((a) => a.status === "cancelled").length;
+    const scheduled = dAppts.filter((a) => a.status === "scheduled");
+    const considered = completed.length + cancelled;
+    const sumAmount = (rows: typeof dAppts) => rows.reduce((s, a) => s + Number(a.amountCharged ?? 0), 0);
+
+    return {
+      doctorId: d.doctorId,
+      name: d.name,
+      avatarUrl: d.avatarUrl ?? null,
+      specialty: d.specialty,
+      patientsTotal: current.length,
+      patientsActive: active,
+      patientsInactive: current.length - active,
+      patientsFormer: former,
+      engagementRate: current.length ? Math.round((active / current.length) * 100) : 0,
+      avgWeightLoss: lossCount ? Math.round((lossSum / lossCount) * 10) / 10 : 0,
+      appointmentsToday: scheduled.filter((a) => a.date === today).length,
+      appointmentsNext7Days: scheduled.filter((a) => a.date >= today && a.date <= in7).length,
+      completedLast30Days: completed.length,
+      cancelledLast30Days: cancelled,
+      cancelRate: considered ? Math.round((cancelled / considered) * 100) : 0,
+      revenuePaidLast30Days: sumAmount(completed.filter((a) => a.isPaid)),
+      revenuePendingLast30Days: sumAmount(completed.filter((a) => !a.isPaid)),
+    };
+  });
+
+  professionals.sort((a, b) => b.patientsTotal - a.patientsTotal);
+  res.json({ professionals });
+});
+
 router.get("/clinic/activity-feed", async (req, res): Promise<void> => {
   const authResult = await requireAuth(req);
   if (isError(authResult)) {
     res.status(authResult.status).json({ error: authResult.error });
     return;
   }
-  if (authResult.user.role === "patient") {
+  if (authResult.user.role === "patient" || authResult.user.role === "profissional_saude" || authResult.user.role === "secretaria") {
     res.status(403).json({ error: "Access denied" });
     return;
   }

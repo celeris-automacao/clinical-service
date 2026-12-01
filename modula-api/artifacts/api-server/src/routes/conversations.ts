@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { mkdir, stat, writeFile } from "node:fs/promises";
 import path from "node:path";
-import { raw, Router } from "express";
+import { raw, Router, type Request, type Response } from "express";
 import { and, desc, eq, inArray, isNull, lt, ne, sql } from "drizzle-orm";
 import {
   db,
@@ -695,6 +695,7 @@ router.get("/conversations/:conversationId/messages", async (req, res): Promise<
       content: message.content,
       attachments: message.attachments,
       readAt: message.readAt ? message.readAt.toISOString() : null,
+      editedAt: message.editedAt ? message.editedAt.toISOString() : null,
       createdAt: message.createdAt.toISOString(),
     }))
   );
@@ -902,8 +903,103 @@ router.post("/conversations/:conversationId/messages", async (req, res): Promise
     content: inserted.content,
     attachments: inserted.attachments,
     readAt: null,
+    editedAt: null,
     createdAt: inserted.createdAt.toISOString(),
   });
+});
+
+async function loadManageableMessage(
+  req: Request,
+  res: Response,
+): Promise<{ message: typeof messagesTable.$inferSelect; conversation: NonNullable<Awaited<ReturnType<typeof ensureConversationAccess>>> } | null> {
+  const authResult = await requireAuth(req);
+  if (isError(authResult)) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return null;
+  }
+  const { user } = authResult;
+  const conversationId = Number(req.params.conversationId);
+  const messageId = Number(req.params.messageId);
+  const conversation = await ensureConversationAccess(user, conversationId);
+  if (!conversation) {
+    res.status(403).json({ error: "Acesso negado" });
+    return null;
+  }
+  const [message] = await db
+    .select()
+    .from(messagesTable)
+    .where(and(eq(messagesTable.id, messageId), eq(messagesTable.conversationId, conversationId)))
+    .limit(1);
+  if (!message) {
+    res.status(404).json({ error: "Mensagem não encontrada." });
+    return null;
+  }
+  if (message.senderId !== user.id) {
+    res.status(403).json({ error: "Você só pode alterar suas próprias mensagens." });
+    return null;
+  }
+  return { message, conversation };
+}
+
+function notifyParticipants(
+  conversation: { participantAUserId: number; participantBUserId: number },
+  conversationId: number,
+) {
+  for (const id of [conversation.participantAUserId, conversation.participantBUserId]) {
+    publishToUser(id, { type: "message", conversationId });
+  }
+}
+
+router.patch("/conversations/:conversationId/messages/:messageId", async (req, res): Promise<void> => {
+  const found = await loadManageableMessage(req, res);
+  if (!found) return;
+  const { message, conversation } = found;
+
+  const content = typeof req.body?.content === "string" ? req.body.content.trim() : "";
+  if (content.length > 4000 || (!content && message.attachments.length === 0)) {
+    res.status(400).json({ error: "Conteúdo da mensagem inválido." });
+    return;
+  }
+
+  const [updated] = await db
+    .update(messagesTable)
+    .set({ content, editedAt: new Date() })
+    .where(eq(messagesTable.id, message.id))
+    .returning();
+
+  notifyParticipants(conversation, message.conversationId);
+  res.json({
+    id: updated.id,
+    conversationId: updated.conversationId,
+    senderId: updated.senderId,
+    content: updated.content,
+    attachments: updated.attachments,
+    readAt: updated.readAt ? updated.readAt.toISOString() : null,
+    editedAt: updated.editedAt ? updated.editedAt.toISOString() : null,
+    createdAt: updated.createdAt.toISOString(),
+  });
+});
+
+router.delete("/conversations/:conversationId/messages/:messageId", async (req, res): Promise<void> => {
+  const found = await loadManageableMessage(req, res);
+  if (!found) return;
+  const { message, conversation } = found;
+
+  await db.delete(messagesTable).where(eq(messagesTable.id, message.id));
+
+  const [last] = await db
+    .select({ createdAt: messagesTable.createdAt })
+    .from(messagesTable)
+    .where(eq(messagesTable.conversationId, message.conversationId))
+    .orderBy(desc(messagesTable.id))
+    .limit(1);
+  await db
+    .update(conversationsTable)
+    .set({ lastMessageAt: last?.createdAt ?? conversation.createdAt })
+    .where(eq(conversationsTable.id, message.conversationId));
+
+  notifyParticipants(conversation, message.conversationId);
+  res.status(204).end();
 });
 
 router.post("/conversations/:conversationId/read", async (req, res): Promise<void> => {

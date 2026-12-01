@@ -2,6 +2,7 @@ import { Router } from "express";
 import { eq, and } from "drizzle-orm";
 import { db, usersTable, secretariesTable, doctorsTable } from "@workspace/db";
 import { requireAuth, isError, resolveOwnerClinicId, resolveSecretaryClinicId } from "../lib/auth-helpers";
+import { validateContactDocuments } from "../lib/contact-validation";
 import { hashPassword } from "../lib/jwt";
 import { CreateSecretaryBody, UpdateSecretaryBody } from "@workspace/api-zod";
 
@@ -102,6 +103,12 @@ router.post("/secretaries", async (req, res): Promise<void> => {
 
   const { name, email, avatarUrl, phone, cpf, rg, birthDate, salary } = parsed.data;
 
+  const contactError = validateContactDocuments({ cpf, phone });
+  if (contactError) {
+    res.status(400).json({ error: contactError });
+    return;
+  }
+
   const tempPassword = generateTempPassword();
   const passwordHash = await hashPassword(tempPassword);
 
@@ -172,6 +179,12 @@ router.patch("/secretaries/:secretaryId", async (req, res): Promise<void> => {
   }
 
   const { name, email, password, status, avatarUrl, phone, cpf, rg, birthDate, salary } = parsed.data;
+
+  const contactError = validateContactDocuments({ cpf, phone });
+  if (contactError) {
+    res.status(400).json({ error: contactError });
+    return;
+  }
 
   const userUpdates: Record<string, unknown> = { updatedAt: new Date() };
   if (name !== undefined) userUpdates.name = name;

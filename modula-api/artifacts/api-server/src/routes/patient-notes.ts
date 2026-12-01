@@ -1,5 +1,5 @@
 import { Router } from "express";
-import { eq, desc } from "drizzle-orm";
+import { eq, desc, and, or } from "drizzle-orm";
 import { db, patientNotesTable, usersTable, patientsTable, staffEventsTable } from "@workspace/db";
 import { requireAuth, isError, ensurePatientAccess, resolveCallerClinicId } from "../lib/auth-helpers";
 import { CreatePatientNoteBody, UpdatePatientNoteBody } from "@workspace/api-zod";
@@ -17,6 +17,7 @@ async function buildNoteResponse(note: typeof patientNotesTable.$inferSelect) {
     authorRole: note.authorRole,
     authorName: author?.name ?? "",
     text: note.text,
+    isPrivate: note.isPrivate,
     createdAt: note.createdAt.toISOString(),
     updatedAt: note.updatedAt.toISOString(),
   };
@@ -49,7 +50,10 @@ router.get("/patient-notes", async (req, res): Promise<void> => {
   const rows = await db
     .select()
     .from(patientNotesTable)
-    .where(eq(patientNotesTable.patientId, patientId))
+    .where(and(
+      eq(patientNotesTable.patientId, patientId),
+      or(eq(patientNotesTable.isPrivate, false), eq(patientNotesTable.authorUserId, user.id)),
+    ))
     .orderBy(desc(patientNotesTable.createdAt));
 
   res.json(await Promise.all(rows.map(buildNoteResponse)));
@@ -72,7 +76,7 @@ router.post("/patient-notes", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
-  const { patientId, text } = parsed.data;
+  const { patientId, text, isPrivate } = parsed.data;
 
   const allowed = await ensurePatientAccess(user, patientId, authResult.clinicId);
   if (!allowed) {
@@ -82,7 +86,7 @@ router.post("/patient-notes", async (req, res): Promise<void> => {
 
   const [inserted] = await db
     .insert(patientNotesTable)
-    .values({ patientId, authorUserId: user.id, authorRole: user.role, text })
+    .values({ patientId, authorUserId: user.id, authorRole: user.role, text, isPrivate: isPrivate ?? false })
     .returning();
 
   const [patientUser] = await db
@@ -116,7 +120,7 @@ router.patch("/patient-notes/:noteId", async (req, res): Promise<void> => {
 
   const noteId = Number(req.params.noteId);
   const [note] = await db.select().from(patientNotesTable).where(eq(patientNotesTable.id, noteId)).limit(1);
-  if (!note) {
+  if (!note || (note.isPrivate && note.authorUserId !== user.id)) {
     res.status(404).json({ error: "Nota não encontrada" });
     return;
   }
@@ -135,7 +139,13 @@ router.patch("/patient-notes/:noteId", async (req, res): Promise<void> => {
 
   const [updated] = await db
     .update(patientNotesTable)
-    .set({ text: parsed.data.text, updatedAt: new Date() })
+    .set({
+      text: parsed.data.text,
+      updatedAt: new Date(),
+      ...(parsed.data.isPrivate !== undefined && note.authorUserId === user.id
+        ? { isPrivate: parsed.data.isPrivate }
+        : {}),
+    })
     .where(eq(patientNotesTable.id, noteId))
     .returning();
 
@@ -163,7 +173,7 @@ router.delete("/patient-notes/:noteId", async (req, res): Promise<void> => {
 
   const noteId = Number(req.params.noteId);
   const [note] = await db.select().from(patientNotesTable).where(eq(patientNotesTable.id, noteId)).limit(1);
-  if (!note) {
+  if (!note || (note.isPrivate && note.authorUserId !== user.id)) {
     res.status(404).json({ error: "Nota não encontrada" });
     return;
   }

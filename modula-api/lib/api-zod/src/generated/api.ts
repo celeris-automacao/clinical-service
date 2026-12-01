@@ -1141,7 +1141,9 @@ export const ListPatientsQueryParams = zod.object({
   "search": zod.coerce.string().optional(),
   "doctorId": zod.coerce.number().optional(),
   "unassigned": zod.coerce.boolean().optional().describe('If true, return only patients with no doctor assigned'),
-  "activeThisWeek": zod.coerce.boolean().optional().describe('If true, return only patients with a check-in during the current week')
+  "activeThisWeek": zod.coerce.boolean().optional().describe('If true, return only patients with a check-in during the current week'),
+  "former": zod.coerce.boolean().optional().describe('If true, return only ex-patients'),
+  "includeFormer": zod.coerce.boolean().optional().describe('If true, include ex-patients together with the others')
 })
 
 export const listPatientsResponseTotalXpDefault = 0;
@@ -1275,7 +1277,15 @@ export const CreatePatientBody = zod.object({
   "addressNeighborhood": zod.string().min(1).describe('Bairro'),
   "addressCity": zod.string().min(1).describe('Cidade'),
   "addressState": zod.string().min(createPatientBodyAddressStateMin).max(createPatientBodyAddressStateMax).describe('Estado (UF)'),
-  "addressZip": zod.string().min(createPatientBodyAddressZipMin).describe('CEP')
+  "addressZip": zod.string().min(createPatientBodyAddressZipMin).describe('CEP'),
+  "gender": zod.string().max(40).nullish().describe('Identidade de gênero'),
+  "maritalStatus": zod.string().max(40).nullish().describe('Estado civil'),
+  "partnerInfo": zod.string().max(200).nullish().describe('Nome completo e idade do parceiro(a)'),
+  "skinColor": zod.string().max(40).nullish().describe('Cor da pele'),
+  "birthplace": zod.string().max(120).nullish().describe('Naturalidade'),
+  "educationLevel": zod.string().max(60).nullish().describe('Grau de instrução'),
+  "profession": zod.string().max(120).nullish().describe('Profissão'),
+  "referralSource": zod.string().max(200).nullish().describe('Quem indicou ou onde nos localizou')
 })
 
 export const createPatientResponseTotalXpDefault = 0;
@@ -1542,8 +1552,18 @@ export const UpdatePatientBody = zod.object({
   "addressCity": zod.string().nullish().describe('Cidade'),
   "addressState": zod.string().nullish().describe('Estado (UF)'),
   "addressZip": zod.string().nullish().describe('CEP'),
+  "gender": zod.string().max(40).nullish().describe('Identidade de gênero'),
+  "maritalStatus": zod.string().max(40).nullish().describe('Estado civil'),
+  "partnerInfo": zod.string().max(200).nullish().describe('Nome completo e idade do parceiro(a)'),
+  "skinColor": zod.string().max(40).nullish().describe('Cor da pele'),
+  "birthplace": zod.string().max(120).nullish().describe('Naturalidade'),
+  "educationLevel": zod.string().max(60).nullish().describe('Grau de instrução'),
+  "profession": zod.string().max(120).nullish().describe('Profissão'),
+  "referralSource": zod.string().max(200).nullish().describe('Quem indicou ou onde nos localizou'),
   "paymentType": zod.enum(['particular', 'convenio']).optional().describe('Whether the patient\/lead is private-pay (particular) or uses a health insurance plan (convenio)'),
-  "insuranceName": zod.string().nullish().describe('Free-text convênio (health insurance) name, only meaningful when paymentType is convenio')
+  "insuranceName": zod.string().nullish().describe('Free-text convênio (health insurance) name, only meaningful when paymentType is convenio'),
+  "programStatus": zod.enum(['active', 'former']).optional().describe('Patient program status: active or former (ex-paciente)'),
+  "programEndReason": zod.string().max(500).nullish().describe('Reason the patient left the program')
 })
 
 export const updatePatientResponseTotalXpDefault = 0;
@@ -2728,6 +2748,8 @@ export const ListAppointmentsResponseItem = zod.object({
   "isPaid": zod.boolean().describe('Whether the appointment payment has been recorded as paid'),
   "paymentMethod": zod.union([zod.enum(['dinheiro', 'cartao', 'pix', 'convenio', 'outro']),zod.null()]).optional(),
   "paidBy": zod.string().nullish().describe('Free-text name of whoever paid (may differ from the patient)'),
+  "payerCpf": zod.string().nullish(),
+  "staffNote": zod.string().max(1000).nullish(),
   "paymentNotes": zod.string().nullish(),
   "paymentProofUrl": zod.string().nullish().describe('Object storage path to an uploaded proof-of-payment photo'),
   "paymentRecordedAt": zod.coerce.date().nullish(),
@@ -2794,6 +2816,8 @@ export const CreateAppointmentResponse = zod.object({
   "isPaid": zod.boolean().describe('Whether the appointment payment has been recorded as paid'),
   "paymentMethod": zod.union([zod.enum(['dinheiro', 'cartao', 'pix', 'convenio', 'outro']),zod.null()]).optional(),
   "paidBy": zod.string().nullish().describe('Free-text name of whoever paid (may differ from the patient)'),
+  "payerCpf": zod.string().nullish(),
+  "staffNote": zod.string().max(1000).nullish(),
   "paymentNotes": zod.string().nullish(),
   "paymentProofUrl": zod.string().nullish().describe('Object storage path to an uploaded proof-of-payment photo'),
   "paymentRecordedAt": zod.coerce.date().nullish(),
@@ -2820,6 +2844,8 @@ export const UpdateAppointmentBody = zod.object({
   "isPaid": zod.boolean().optional(),
   "paymentMethod": zod.union([zod.enum(['dinheiro', 'cartao', 'pix', 'convenio', 'outro']),zod.null()]).optional(),
   "paidBy": zod.string().nullish(),
+  "payerCpf": zod.string().nullish(),
+  "staffNote": zod.string().max(1000).nullish(),
   "paymentNotes": zod.string().nullish(),
   "paymentProofUrl": zod.string().nullish(),
   "modality": zod.enum(['presencial', 'teleconsulta']).optional(),
@@ -2869,6 +2895,8 @@ export const UpdateAppointmentResponse = zod.object({
   "isPaid": zod.boolean().describe('Whether the appointment payment has been recorded as paid'),
   "paymentMethod": zod.union([zod.enum(['dinheiro', 'cartao', 'pix', 'convenio', 'outro']),zod.null()]).optional(),
   "paidBy": zod.string().nullish().describe('Free-text name of whoever paid (may differ from the patient)'),
+  "payerCpf": zod.string().nullish(),
+  "staffNote": zod.string().max(1000).nullish(),
   "paymentNotes": zod.string().nullish(),
   "paymentProofUrl": zod.string().nullish().describe('Object storage path to an uploaded proof-of-payment photo'),
   "paymentRecordedAt": zod.coerce.date().nullish(),
@@ -5170,7 +5198,8 @@ export const ListPatientNotesResponse = zod.array(ListPatientNotesResponseItem)
 
 export const CreatePatientNoteBody = zod.object({
   "patientId": zod.number(),
-  "text": zod.string().min(1)
+  "text": zod.string().min(1),
+  "isPrivate": zod.boolean().optional()
 })
 
 export const CreatePatientNoteResponse = zod.object({
@@ -5196,7 +5225,8 @@ export const UpdatePatientNoteParams = zod.object({
 
 
 export const UpdatePatientNoteBody = zod.object({
-  "text": zod.string().min(1)
+  "text": zod.string().min(1),
+  "isPrivate": zod.boolean().optional()
 })
 
 export const UpdatePatientNoteResponse = zod.object({

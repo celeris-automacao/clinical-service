@@ -115,6 +115,15 @@ describe("GET /clinic/activity-feed — audit_write_failure exclusion", () => {
     expect(res.status).toBe(403);
   });
 
+  it.each(["profissional_saude", "secretaria"])("denies activity feed to %s", async (role) => {
+    (requireAuth as ReturnType<typeof vi.fn>).mockResolvedValueOnce({ user: { id: 20, role }, clinicId: 1 });
+
+    const res = await request(buildApp()).get("/clinic/activity-feed");
+
+    expect(res.status).toBe(403);
+    expect(db.select).not.toHaveBeenCalled();
+  });
+
   it("does not include audit_write_failure events in the response for clinic_owner", async () => {
     const auditEvent = {
       se: {

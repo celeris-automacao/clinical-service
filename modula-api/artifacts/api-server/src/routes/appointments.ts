@@ -16,6 +16,7 @@ import {
   type Appointment as AppointmentRow,
 } from "@workspace/db";
 import { requireAuth, isError, resolveOwnerClinicId, resolveSecretaryClinicId } from "../lib/auth-helpers";
+import { validateContactDocuments } from "../lib/contact-validation";
 import {
   SetDoctorAvailabilityBody,
   CreateAppointmentBody,
@@ -247,6 +248,8 @@ async function buildAppointmentResponse(appt: AppointmentRow) {
     createdAt: appt.createdAt.toISOString(),
     isPaid: appt.isPaid,
     paidBy: appt.paidBy ?? null,
+    payerCpf: appt.payerCpf ?? null,
+    staffNote: appt.staffNote ?? null,
     paymentNotes: appt.paymentNotes ?? null,
     paymentProofUrl: appt.paymentProofUrl ?? null,
     paymentRecordedAt: appt.paymentRecordedAt ? appt.paymentRecordedAt.toISOString() : null,
@@ -921,16 +924,30 @@ router.patch("/appointments/:appointmentId", async (req, res): Promise<void> => 
     parsed.data.isPaid !== undefined ||
     parsed.data.paymentMethod !== undefined ||
     parsed.data.paidBy !== undefined ||
+    parsed.data.payerCpf !== undefined ||
     parsed.data.paymentNotes !== undefined ||
     parsed.data.paymentProofUrl !== undefined;
   const nextIsPaid = parsed.data.isPaid ?? appt.isPaid;
   const nextPaymentMethod = parsed.data.paymentMethod !== undefined ? parsed.data.paymentMethod : appt.paymentMethod;
   const nextPaidBy = parsed.data.paidBy !== undefined ? parsed.data.paidBy : appt.paidBy;
+  let nextPayerCpf = appt.payerCpf;
+  if (parsed.data.payerCpf !== undefined) {
+    const cpfError = validateContactDocuments({ payerCpf: parsed.data.payerCpf });
+    if (cpfError) {
+      res.status(400).json({ error: cpfError });
+      return;
+    }
+    nextPayerCpf = (parsed.data.payerCpf ?? "").replace(/\D/g, "") || null;
+  }
+  const nextStaffNote =
+    parsed.data.staffNote !== undefined ? parsed.data.staffNote?.trim() || null : appt.staffNote;
   const nextPaymentNotes = parsed.data.paymentNotes !== undefined ? parsed.data.paymentNotes : appt.paymentNotes;
   const nextPaymentProofUrl =
     parsed.data.paymentProofUrl !== undefined ? parsed.data.paymentProofUrl : appt.paymentProofUrl;
 
-  const isReschedule = nextDoctorId !== appt.doctorId || nextDate !== appt.date || nextStartTime !== appt.startTime;
+  const isReactivation = appt.status === "cancelled" && nextStatus !== "cancelled";
+  const isReschedule =
+    nextDoctorId !== appt.doctorId || nextDate !== appt.date || nextStartTime !== appt.startTime || isReactivation;
 
   let nextClinicId = appt.clinicId;
   let nextEndTime = appt.endTime;
@@ -993,8 +1010,10 @@ router.patch("/appointments/:appointmentId", async (req, res): Promise<void> => 
     nextInsuranceName = priceResult.insuranceName;
   }
 
-  const [updated] = await db
-    .update(appointmentsTable)
+  let updated: AppointmentRow;
+  try {
+    [updated] = await db
+      .update(appointmentsTable)
     .set({
       doctorId: nextDoctorId,
       clinicId: nextClinicId,
@@ -1005,6 +1024,8 @@ router.patch("/appointments/:appointmentId", async (req, res): Promise<void> => 
       isPaid: nextIsPaid,
       paymentMethod: nextPaymentMethod,
       paidBy: nextPaidBy,
+      payerCpf: nextPayerCpf,
+      staffNote: nextStaffNote,
       paymentNotes: nextPaymentNotes,
       paymentProofUrl: nextPaymentProofUrl,
       ...(isPaymentUpdate ? { paymentRecordedAt: new Date(), paymentRecordedByUserId: user.id } : {}),
@@ -1021,6 +1042,10 @@ router.patch("/appointments/:appointmentId", async (req, res): Promise<void> => 
     })
     .where(eq(appointmentsTable.id, appointmentId))
     .returning();
+  } catch {
+    res.status(409).json({ error: "Este horário acabou de ser reservado. Escolha outro horário." });
+    return;
+  }
 
   const [patientUser] = await db
     .select({ name: usersTable.name })

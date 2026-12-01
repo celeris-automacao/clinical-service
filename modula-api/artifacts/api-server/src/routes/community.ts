@@ -381,6 +381,8 @@ async function buildPostResponse(
     likedByMe,
     commentCount: commentRows.length,
     canDelete,
+    canEdit: post.authorUserId === viewer.id,
+    editedAt: post.editedAt ? post.editedAt.toISOString() : null,
     createdAt: post.createdAt.toISOString(),
   };
 }
@@ -403,6 +405,8 @@ async function buildCommentResponse(
     mediaName: comment.mediaName,
     mediaContentType: comment.mediaContentType,
     canDelete: comment.authorUserId === viewer.id || canModerate(viewer.role),
+    canEdit: comment.authorUserId === viewer.id,
+    editedAt: comment.editedAt ? comment.editedAt.toISOString() : null,
     createdAt: comment.createdAt.toISOString(),
   };
 }
@@ -628,6 +632,56 @@ router.post("/community/posts", async (req, res): Promise<void> => {
   res.status(201).json(result);
 });
 
+router.patch("/community/posts/:postId", async (req, res): Promise<void> => {
+  const authResult = await requireAuth(req);
+  if (isError(authResult)) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+  const { user } = authResult;
+
+  const postId = parseInt(req.params.postId, 10);
+  if (Number.isNaN(postId)) {
+    res.status(400).json({ error: "postId inválido" });
+    return;
+  }
+
+  const [post] = await db.select().from(communityPostsTable).where(eq(communityPostsTable.id, postId)).limit(1);
+  if (!post) {
+    res.status(404).json({ error: "Post não encontrado" });
+    return;
+  }
+
+  const clinicId = await resolveCallerClinicId(user, authResult.clinicId);
+  if (clinicId !== post.clinicId) {
+    res.status(403).json({ error: "Este post não pertence à sua clínica." });
+    return;
+  }
+  if (post.authorUserId !== user.id) {
+    res.status(403).json({ error: "Somente o autor pode editar esta publicação." });
+    return;
+  }
+
+  const content = typeof req.body?.content === "string" ? req.body.content.trim() : null;
+  if (content === null || content.length > 4000) {
+    res.status(400).json({ error: "Informe um texto de até 4000 caracteres." });
+    return;
+  }
+  if (!content && !post.mediaUrl) {
+    res.status(400).json({ error: "A publicação precisa ter texto ou mídia." });
+    return;
+  }
+
+  const [updated] = await db
+    .update(communityPostsTable)
+    .set({ content: content || null, editedAt: new Date() })
+    .where(eq(communityPostsTable.id, postId))
+    .returning();
+
+  publishToClinic(post.clinicId, { type: "post" });
+  res.json(await buildPostResponse(updated, user));
+});
+
 router.delete("/community/posts/:postId", async (req, res): Promise<void> => {
   const authResult = await requireAuth(req);
   if (isError(authResult)) {
@@ -839,6 +893,70 @@ router.post("/community/posts/:postId/comments", async (req, res): Promise<void>
   const result = await buildCommentResponse(comment, user);
   publishToClinic(post.clinicId, { type: "comment", postId });
   res.status(201).json(result);
+});
+
+router.patch("/community/comments/:commentId", async (req, res): Promise<void> => {
+  const authResult = await requireAuth(req);
+  if (isError(authResult)) {
+    res.status(authResult.status).json({ error: authResult.error });
+    return;
+  }
+  const { user } = authResult;
+
+  const commentId = parseInt(req.params.commentId, 10);
+  if (Number.isNaN(commentId)) {
+    res.status(400).json({ error: "commentId inválido" });
+    return;
+  }
+
+  const [comment] = await db
+    .select()
+    .from(communityCommentsTable)
+    .where(eq(communityCommentsTable.id, commentId))
+    .limit(1);
+  if (!comment) {
+    res.status(404).json({ error: "Comentário não encontrado" });
+    return;
+  }
+
+  const [post] = await db
+    .select()
+    .from(communityPostsTable)
+    .where(eq(communityPostsTable.id, comment.postId))
+    .limit(1);
+  if (!post) {
+    res.status(404).json({ error: "Post não encontrado" });
+    return;
+  }
+
+  const clinicId = await resolveCallerClinicId(user, authResult.clinicId);
+  if (clinicId !== post.clinicId) {
+    res.status(403).json({ error: "Este comentário não pertence à sua clínica." });
+    return;
+  }
+  if (comment.authorUserId !== user.id) {
+    res.status(403).json({ error: "Somente o autor pode editar este comentário." });
+    return;
+  }
+
+  const content = typeof req.body?.content === "string" ? req.body.content.trim() : null;
+  if (content === null || content.length > 4000) {
+    res.status(400).json({ error: "Informe um texto de até 4000 caracteres." });
+    return;
+  }
+  if (!content && !comment.mediaUrl) {
+    res.status(400).json({ error: "O comentário precisa ter texto ou anexo." });
+    return;
+  }
+
+  const [updated] = await db
+    .update(communityCommentsTable)
+    .set({ content, editedAt: new Date() })
+    .where(eq(communityCommentsTable.id, commentId))
+    .returning();
+
+  publishToClinic(post.clinicId, { type: "comment", postId: post.id });
+  res.json(await buildCommentResponse(updated, user));
 });
 
 router.delete("/community/comments/:commentId", async (req, res): Promise<void> => {

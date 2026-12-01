@@ -505,6 +505,69 @@
       "when": 1793650000000,
       "tag": "0071_care_package_original_price",
       "breakpoints": true
+    },
+    {
+      "idx": 72,
+      "version": "7",
+      "when": 1793740000000,
+      "tag": "0072_message_edited_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 73,
+      "version": "7",
+      "when": 1793830000000,
+      "tag": "0073_appointment_payer_cpf",
+      "breakpoints": true
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1793840000000,
+      "tag": "0074_appointment_staff_note",
+      "breakpoints": true
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1793850000000,
+      "tag": "0075_community_edited_at",
+      "breakpoints": true
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1793860000000,
+      "tag": "0076_appointment_slot_partial_unique",
+      "breakpoints": true
+    },
+    {
+      "idx": 77,
+      "version": "7",
+      "when": 1793870000000,
+      "tag": "0077_patient_program_status",
+      "breakpoints": true
+    },
+    {
+      "idx": 78,
+      "version": "7",
+      "when": 1793880000000,
+      "tag": "0078_patient_team_messages_private_notes",
+      "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1793890000000,
+      "tag": "0079_patient_intake_fields",
+      "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1793900000000,
+      "tag": "0080_form_media",
+      "breakpoints": true
     }
   ]
 }

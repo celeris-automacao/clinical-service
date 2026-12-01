@@ -15,6 +15,8 @@ export const formsTable = pgTable("forms", {
   title: text("title").notNull(),
   description: text("description"),
   isMandatory: boolean("is_mandatory").notNull().default(false),
+  mediaUrl: text("media_url"),
+  mediaType: text("media_type"),
   isActive: boolean("is_active").notNull().default(true),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),

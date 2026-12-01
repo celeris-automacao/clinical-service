@@ -14,6 +14,7 @@ import {
   PLAN_DOCTOR_LIMITS,
 } from "@workspace/db";
 import { requireAuth, isError, resolveOwnerClinicId, resolveSecretaryClinicId } from "../lib/auth-helpers";
+import { validateContactDocuments } from "../lib/contact-validation";
 import { hashPassword } from "../lib/jwt";
 import { CreateDoctorBody, UpdateDoctorBody } from "@workspace/api-zod";
 import { checkAndFirePlanLimitAlert, reconcilePlanLimitAlertOnDecrease } from "../lib/plan-limit-alerts";
@@ -25,7 +26,9 @@ function generateTempPassword(): string {
 
 const router = Router();
 
-async function buildDoctorResponse(doctor: typeof doctorsTable.$inferSelect, viewerRole?: string) {
+async function buildDoctorResponse(doctor: typeof doctorsTable.$inferSelect, viewerRole?: string, viewerUserId?: number) {
+  // Colleagues must not see each other's earnings or personal documents.
+  const hidden = viewerRole === "profissional_saude" && doctor.userId !== viewerUserId;
   const user = await db.select().from(usersTable).where(eq(usersTable.id, doctor.userId)).limit(1);
 
   const countResult = await db
@@ -58,14 +61,14 @@ async function buildDoctorResponse(doctor: typeof doctorsTable.$inferSelect, vie
     patientCount: Number(countResult[0]?.count ?? 0),
     avgRating: reviewStats?.avgRating != null ? Math.round(Number(reviewStats.avgRating) * 10) / 10 : null,
     reviewCount: Number(reviewStats?.reviewCount ?? 0),
-    consultationPrice: doctor.consultationPrice != null ? Number(doctor.consultationPrice) : null,
+    consultationPrice: !hidden && doctor.consultationPrice != null ? Number(doctor.consultationPrice) : null,
     acceptsInsurance: doctor.acceptsInsurance,
-    commissionPercent: doctor.commissionPercent != null ? Number(doctor.commissionPercent) : null,
-    insurances: insuranceRows.map((i) => ({ id: i.id, name: i.name, price: Number(i.price) })),
+    commissionPercent: !hidden && doctor.commissionPercent != null ? Number(doctor.commissionPercent) : null,
+    insurances: insuranceRows.map((i) => ({ id: i.id, name: i.name, price: hidden ? 0 : Number(i.price) })),
     phone: doctor.phone ?? null,
-    cpf: doctor.cpf ?? null,
-    rg: doctor.rg ?? null,
-    birthDate: doctor.birthDate ?? null,
+    cpf: hidden ? null : doctor.cpf ?? null,
+    rg: hidden ? null : doctor.rg ?? null,
+    birthDate: hidden ? null : doctor.birthDate ?? null,
     // Salary is sensitive financial data — only expose to clinic owners.
     ...(viewerRole === "clinic_owner" ? { salary: doctor.salary != null ? Number(doctor.salary) : null } : {}),
     createdAt: doctor.createdAt.toISOString(),
@@ -144,7 +147,7 @@ router.get("/doctors", async (req, res): Promise<void> => {
     .from(doctorsTable)
     .where(and(inArray(doctorsTable.userId, activeUserIds), eq(doctorsTable.clinicId, clinicId)));
 
-  const results = await Promise.all(doctors.map((d) => buildDoctorResponse(d, user.role)));
+  const results = await Promise.all(doctors.map((d) => buildDoctorResponse(d, user.role, user.id)));
   res.json(results);
 });
 
@@ -196,6 +199,12 @@ router.post("/doctors", async (req, res): Promise<void> => {
 
   const { name, email, specialty, bio, avatarUrl, consultationPrice, acceptsInsurance, insurances, showOnPublicPage, phone, cpf, rg, birthDate, salary } = parsed.data;
 
+  const contactError = validateContactDocuments({ cpf, phone });
+  if (contactError) {
+    res.status(400).json({ error: contactError });
+    return;
+  }
+
   const tempPassword = generateTempPassword();
   const passwordHash = await hashPassword(tempPassword);
 
@@ -236,7 +245,7 @@ router.post("/doctors", async (req, res): Promise<void> => {
 
   await checkAndFirePlanLimitAlert(ownerClinicId, currentCount + 1);
 
-  const result = await buildDoctorResponse(newDoctor[0], authResult.user.role);
+  const result = await buildDoctorResponse(newDoctor[0], authResult.user.role, authResult.user.id);
   res.status(201).json({ ...result, temporaryPassword: tempPassword });
 });
 
@@ -302,8 +311,9 @@ router.patch("/doctors/:doctorId", async (req, res): Promise<void> => {
     salary,
   } = parsed.data;
 
-  if (!isOwnerOfClinic && (name !== undefined || email !== undefined || specialty !== undefined || avatarUrl !== undefined)) {
-    res.status(403).json({ error: "Apenas o dono da clínica pode alterar nome, e-mail, especialidade ou foto." });
+  const contactError = validateContactDocuments({ cpf, phone });
+  if (contactError) {
+    res.status(400).json({ error: contactError });
     return;
   }
 
@@ -406,7 +416,7 @@ router.patch("/doctors/:doctorId", async (req, res): Promise<void> => {
   }
 
   const updated = await db.select().from(doctorsTable).where(eq(doctorsTable.id, doctorId)).limit(1);
-  const result = await buildDoctorResponse(updated[0], authResult.user.role);
+  const result = await buildDoctorResponse(updated[0], authResult.user.role, authResult.user.id);
   res.json(result);
 });
 

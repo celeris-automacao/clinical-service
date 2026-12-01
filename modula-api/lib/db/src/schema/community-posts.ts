@@ -42,6 +42,7 @@ export const communityPostsTable = pgTable("community_posts", {
   mediaType: communityMediaTypeEnum("media_type"),
   mediaName: text("media_name"),
   mediaContentType: text("media_content_type"),
+  editedAt: timestamp("edited_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
@@ -73,6 +74,7 @@ export const communityCommentsTable = pgTable("community_comments", {
   mediaType: communityMediaTypeEnum("media_type"),
   mediaName: text("media_name"),
   mediaContentType: text("media_content_type"),
+  editedAt: timestamp("edited_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 

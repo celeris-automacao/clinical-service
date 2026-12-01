@@ -7,6 +7,7 @@ import { signAccessToken, signClinicScopedToken, hashPassword, verifyPassword } 
 import { logger } from "../lib/logger";
 import { sendTempPasswordEmail, sendPasswordResetEmail } from "../lib/email";
 import { normalizeCpf, isValidCpf } from "../lib/cpf";
+import { validateContactDocuments } from "../lib/contact-validation";
 import { isClerkConfigured } from "../lib/clerkConfig";
 import { z } from "zod/v4";
 import crypto from "crypto";
@@ -778,6 +779,11 @@ router.post("/auth/register", async (req, res): Promise<void> => {
     res.status(400).json({ error: "CPF inválido" });
     return;
   }
+  const registerContactError = validateContactDocuments({ phone });
+  if (registerContactError) {
+    res.status(400).json({ error: registerContactError });
+    return;
+  }
 
   // Check if email already exists
   const existing = await db
@@ -882,16 +888,6 @@ router.patch("/users/me", async (req, res): Promise<void> => {
     && birthDate === undefined
   ) {
     res.status(400).json({ error: "Nenhum campo para atualizar" });
-    return;
-  }
-
-  const hasOwnerFields = email !== undefined
-    || cpf !== undefined
-    || rg !== undefined
-    || phone !== undefined
-    || birthDate !== undefined;
-  if (hasOwnerFields && authResult.user.role !== "clinic_owner") {
-    res.status(403).json({ error: "Apenas o owner pode atualizar esses dados" });
     return;
   }
 

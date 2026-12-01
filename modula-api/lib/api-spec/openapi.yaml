@@ -6354,6 +6354,8 @@ components:
             - $ref: "#/components/schemas/AppointmentPaymentMethod"
             - type: "null"
         paidBy: { type: ["string", "null"], description: "Free-text name of whoever paid (may differ from the patient)" }
+        payerCpf: { type: ["string", "null"], description: "CPF do pagador (opcional; 11 dígitos)" }
+        staffNote: { type: ["string", "null"], description: "Anotação/recado interno da consulta" }
         paymentNotes: { type: ["string", "null"] }
         paymentProofUrl: { type: ["string", "null"], description: "Object storage path to an uploaded proof-of-payment photo" }
         paymentRecordedAt: { type: ["string", "null"], format: date-time }
@@ -6414,6 +6416,8 @@ components:
             - $ref: "#/components/schemas/AppointmentPaymentMethod"
             - type: "null"
         paidBy: { type: ["string", "null"] }
+        payerCpf: { type: ["string", "null"], description: "CPF do pagador (opcional; 11 dígitos)" }
+        staffNote: { type: ["string", "null"], description: "Anotação/recado interno da consulta" }
         paymentNotes: { type: ["string", "null"] }
         paymentProofUrl: { type: ["string", "null"] }
         modality:

@@ -1,12 +1,13 @@
-import { Router } from "express";
+﻿import { Router } from "express";
 import { randomBytes } from "crypto";
 import { and, eq, ilike, sql, desc, notExists, inArray, isNotNull, isNull, ne, type SQL, exists } from "drizzle-orm";
 import { db, usersTable, patientsTable, patientDoctorsTable, doctorsTable, doctorInsurancesTable, weightEntriesTable, xpEntriesTable, checkInsTable, clinicSettingsTable, patientClinicsTable, clinicOwnersTable, dataAccessLogTable, auditFailuresTable, staffEventsTable, auditAlertCooldownTable, carePackagesTable, patientPackagesTable, patientPackageDoctorsTable, clinicsTable } from "@workspace/db";
-import { requireAuth, isError, ensurePatientAccess, ensureClinicAccess, ACCESS_TOKEN_PREFIX, hashAccessToken, resolveCallerClinicId } from "../lib/auth-helpers";
+import { requireAuth, isError, ensurePatientAccess, ensureClinicAccess, ACCESS_TOKEN_PREFIX, hashAccessToken, resolveCallerClinicId, resolveSecretaryClinicId } from "../lib/auth-helpers";
 import { getDaysUntilNextBirthday } from "../lib/birthdayHelpers";
 import { hashPassword } from "../lib/jwt";
 import { sendTempPasswordEmail, sendAuditFailureAlertEmail } from "../lib/email";
 import { normalizeCpf, isValidCpf, formatCpfMask } from "../lib/cpf";
+import { validateContactDocuments } from "../lib/contact-validation";
 import { serializePatientResponse, type PatientResponseBase } from "../lib/patient-response-policy";
 import {
   CreatePatientBody,
@@ -54,12 +55,12 @@ async function enrollPatientInClinic(
 /**
  * Two-layer cooldown tracker for audit failure alert emails.
  *
- * L1 (in-memory Map): fast path — avoids a DB round-trip on the hot path when
+ * L1 (in-memory Map): fast path â€” avoids a DB round-trip on the hot path when
  *   the process has already sent (or suppressed) an alert this hour.
- * L2 (audit_alert_cooldown table): persistent — survives server restarts, which
+ * L2 (audit_alert_cooldown table): persistent â€” survives server restarts, which
  *   are most likely during an outage (exactly when bursts would happen otherwise).
  *
- * Read order: L1 hit â†’ skip DB. L1 miss â†’ query DB â†’ populate L1.
+ * Read order: L1 hit Ã¢â€ â€™ skip DB. L1 miss Ã¢â€ â€™ query DB Ã¢â€ â€™ populate L1.
  * Write order: DB upsert first, then update L1 to keep them in sync.
  */
 const auditAlertCooldownL1 = new Map<number, number>();
@@ -142,7 +143,7 @@ async function writeDataAccessLog(
       clinicId: logEntry.clinicId,
       fieldsAccessed: logEntry.fieldsAccessed,
     },
-    "LGPD audit write failed after all retries — access log record was NOT persisted"
+    "LGPD audit write failed after all retries â€” access log record was NOT persisted"
   );
 
   const errorMessage = lastError instanceof Error ? lastError.message : String(lastError);
@@ -168,13 +169,13 @@ async function writeDataAccessLog(
         userId: logEntry.accessorUserId,
         clinicId: logEntry.clinicId,
         type: "audit_write_failure",
-        description: `Falha ao registrar acesso a dados sensíveis (LGPD Art. 37). Verifique o log de conformidade imediatamente.`,
+        description: `Falha ao registrar acesso a dados sensÃ­veis (LGPD Art. 37). Verifique o log de conformidade imediatamente.`,
       });
     } catch (eventErr) {
       req.log.error({ err: eventErr }, "Failed to create staff event for audit failure");
     }
 
-    // Send email alert to clinic owners — rate-limited to one per clinic per hour.
+    // Send email alert to clinic owners â€” rate-limited to one per clinic per hour.
     // Cooldown is persisted to the DB so restarts during an outage don't reset it.
     const clinicId = logEntry.clinicId;
 
@@ -192,12 +193,12 @@ async function writeDataAccessLog(
         if (existingRow?.ownerNotifiedAt != null) {
           req.log.warn(
             { auditFailureId },
-            "Audit failure owner notification already sent — skipping duplicate email dispatch"
+            "Audit failure owner notification already sent â€” skipping duplicate email dispatch"
           );
           return;
         }
       } catch (checkErr) {
-        req.log.error({ err: checkErr, auditFailureId }, "Failed to check ownerNotifiedAt before email dispatch — proceeding anyway");
+        req.log.error({ err: checkErr, auditFailureId }, "Failed to check ownerNotifiedAt before email dispatch â€” proceeding anyway");
       }
     }
 
@@ -237,7 +238,7 @@ async function writeDataAccessLog(
         }
 
         // Persist the notification timestamp so the LGPD panel can show the indicator.
-        // The WHERE clause includes isNull(ownerNotifiedAt) so this is idempotent —
+        // The WHERE clause includes isNull(ownerNotifiedAt) so this is idempotent â€”
         // a concurrent or replayed update won't overwrite an already-stamped row.
         if (anyEmailSent && auditFailureId !== null) {
           try {
@@ -319,7 +320,8 @@ function maskIdentityBirthDate(value: string | Date | null | undefined): string 
 
 async function buildPatientResponse(
   patient: typeof patientsTable.$inferSelect & { user?: typeof usersTable.$inferSelect },
-  viewerRole?: string
+  viewerRole?: string,
+  viewerUserId?: number
 ) {
   const user = patient.user ?? (await db.select().from(usersTable).where(eq(usersTable.id, patient.userId)).limit(1))[0];
 
@@ -363,23 +365,34 @@ async function buildPatientResponse(
         .where(inArray(doctorInsurancesTable.doctorId, careTeamDoctorIds))
     : [];
 
-  const careTeam = careTeamRows.map(({ doctor, doctorUser }) => ({
-    id: doctor.id,
-    userId: doctor.userId,
-    name: doctorUser.name,
-    avatarUrl: doctorUser.avatarUrl ?? null,
-    specialty: doctor.specialty,
-    consultationPrice: doctor.consultationPrice != null ? String(doctor.consultationPrice) : null,
-    acceptsInsurance: doctor.acceptsInsurance,
-    insurances: careTeamInsuranceRows
-      .filter((i) => i.doctorId === doctor.id)
-      .map((i) => ({ id: i.id, name: i.name, price: Number(i.price) })),
-  }));
+  const hidePrivate = (doctorUserId: number) =>
+    viewerRole === "profissional_saude" && doctorUserId !== viewerUserId;
+
+  const careTeam = careTeamRows.map(({ doctor, doctorUser }) => {
+    const hidden = hidePrivate(doctor.userId);
+    return {
+      id: doctor.id,
+      userId: doctor.userId,
+      name: doctorUser.name,
+      email: doctorUser.email,
+      phone: doctor.phone ?? doctorUser.phone ?? null,
+      avatarUrl: doctorUser.avatarUrl ?? null,
+      specialty: doctor.specialty,
+      consultationPrice: hidden || doctor.consultationPrice == null ? null : String(doctor.consultationPrice),
+      acceptsInsurance: doctor.acceptsInsurance,
+      insurances: careTeamInsuranceRows
+        .filter((i) => i.doctorId === doctor.id)
+        .map((i) => ({ id: i.id, name: i.name, price: hidden ? 0 : Number(i.price) })),
+    };
+  });
 
   const response: PatientResponseBase = {
     id: patient.id,
     userId: patient.userId,
     clinicId: patient.clinicId ?? null,
+    programStatus: patient.programStatus,
+    programEndedAt: patient.programEndedAt ?? null,
+    programEndReason: patient.programEndReason ?? null,
     name: user?.name ?? "",
     email: user?.email ?? "",
     avatarUrl: user?.avatarUrl ?? null,
@@ -402,7 +415,15 @@ async function buildPatientResponse(
     addressCity: patient.addressCity ?? null,
     addressState: patient.addressState ?? null,
     addressZip: patient.addressZip ?? null,
-    // Payment/insurance info is internal admin data — never exposed to the patient app.
+    gender: patient.gender ?? null,
+    maritalStatus: patient.maritalStatus ?? null,
+    partnerInfo: patient.partnerInfo ?? null,
+    skinColor: patient.skinColor ?? null,
+    birthplace: patient.birthplace ?? null,
+    educationLevel: patient.educationLevel ?? null,
+    profession: patient.profession ?? null,
+    referralSource: patient.referralSource ?? null,
+    // Payment/insurance info is internal admin data â€” never exposed to the patient app.
     ...(viewerRole !== "patient"
       ? { paymentType: patient.paymentType, insuranceName: patient.insuranceName ?? null }
       : {}),
@@ -495,7 +516,7 @@ router.get("/patients/me/treatments", async (req, res): Promise<void> => {
     .limit(1);
 
   if (!patient) {
-    res.status(404).json({ error: "Paciente não encontrado." });
+    res.status(404).json({ error: "Paciente nÃ£o encontrado." });
     return;
   }
 
@@ -738,6 +759,13 @@ router.get("/patients", async (req, res): Promise<void> => {
   // Always exclude deactivated patients from every listing
   const conditions: SQL[] = [isNull(usersTable.deactivatedAt)];
 
+  // Ex-pacientes sÃ³ aparecem quando pedidos explicitamente.
+  const formerOnly = req.query.former === "true";
+  const includeFormer = req.query.includeFormer === "true";
+  if (user.role !== "patient" && !includeFormer) {
+    conditions.push(formerOnly ? eq(patientsTable.programStatus, "former") : ne(patientsTable.programStatus, "former"));
+  }
+
   if (search) {
     conditions.push(ilike(usersTable.name, `%${search}%`));
   }
@@ -750,11 +778,11 @@ router.get("/patients", async (req, res): Promise<void> => {
     conditions.push(inArray(patientsTable.id, patientIds));
   }
 
-  // Clinic scoping: clinic_owner must always be scoped to their clinic — fail closed
+  // Clinic scoping: clinic_owner must always be scoped to their clinic â€” fail closed
   if (user.role === "clinic_owner") {
     const clinicId = await resolveOwnerClinicId(user.id, authResult.clinicId);
     if (clinicId === null) {
-      res.status(403).json({ error: "Administrador não vinculado a nenhuma clínica." });
+      res.status(403).json({ error: "Administrador nÃ£o vinculado a nenhuma clÃ­nica." });
       return;
     }
     conditions.push(
@@ -772,7 +800,29 @@ router.get("/patients", async (req, res): Promise<void> => {
     );
   }
 
-  // Doctors are also scoped to their own clinic — fail closed.
+  // Secretaries are scoped to their own clinic â€” fail closed.
+  if (user.role === "secretaria") {
+    const secretaryClinicId = await resolveSecretaryClinicId(user.id, authResult.clinicId);
+    if (secretaryClinicId === undefined) {
+      res.status(403).json({ error: "SecretÃ¡ria nÃ£o vinculada a nenhuma clÃ­nica." });
+      return;
+    }
+    conditions.push(
+      exists(
+        db
+          .select({ one: sql`1` })
+          .from(patientClinicsTable)
+          .where(
+            and(
+              eq(patientClinicsTable.patientId, patientsTable.id),
+              eq(patientClinicsTable.clinicId, secretaryClinicId)
+            )
+          )
+      )
+    );
+  }
+
+  // Doctors are also scoped to their own clinic â€” fail closed.
   if (doctorClinicId !== null) {
     conditions.push(
       exists(
@@ -839,7 +889,7 @@ router.get("/patients", async (req, res): Promise<void> => {
     .innerJoin(usersTable, eq(usersTable.id, patientsTable.userId))
     .where(and(...conditions));
   const results = await Promise.all(
-    rows.map(({ patient, user: u }) => buildPatientResponse({ ...patient, user: u }, user.role))
+    rows.map(({ patient, user: u }) => buildPatientResponse({ ...patient, user: u }, user.role, user.id))
   );
   res.json(results);
 });
@@ -862,7 +912,7 @@ router.post("/patients", async (req, res): Promise<void> => {
   if (user.role === "profissional_saude") {
     const doctorRecord = await db.select().from(doctorsTable).where(eq(doctorsTable.userId, user.id)).limit(1);
     if (doctorRecord.length === 0) {
-      res.status(403).json({ error: "Profissional não encontrado" });
+      res.status(403).json({ error: "Profissional nÃ£o encontrado" });
       return;
     }
     creatorDoctorId = doctorRecord[0].id;
@@ -877,13 +927,18 @@ router.post("/patients", async (req, res): Promise<void> => {
     return;
   }
 
-  const { name, email, phone, startWeight, targetWeight, dateOfBirth, avatarUrl, additionalDoctorIds, paymentType, insuranceName, cpf, rg, addressStreet, addressNumber, addressComplement, addressNeighborhood, addressCity, addressState, addressZip } = parsed.data;
+  const { name, email, phone, startWeight, targetWeight, dateOfBirth, avatarUrl, additionalDoctorIds, paymentType, insuranceName, cpf, rg, addressStreet, addressNumber, addressComplement, addressNeighborhood, addressCity, addressState, addressZip, gender, maritalStatus, partnerInfo, skinColor, birthplace, educationLevel, profession, referralSource } = parsed.data;
   const previewIdentity = Boolean((req.body as { previewIdentity?: boolean }).previewIdentity);
   const confirmIdentity = Boolean((req.body as { confirmIdentity?: boolean }).confirmIdentity);
 
   const normalizedCpf = cpf ? normalizeCpf(cpf) : null;
+  const contactError = validateContactDocuments({ cpf, phone });
+  if (contactError) {
+    res.status(400).json({ error: contactError });
+    return;
+  }
   if (normalizedCpf && !isValidCpf(normalizedCpf)) {
-    res.status(400).json({ error: "CPF inválido. Confira os 11 dígitos e os dígitos verificadores." });
+    res.status(400).json({ error: "CPF invÃ¡lido. Confira os 11 dÃ­gitos e os dÃ­gitos verificadores." });
     return;
   }
 
@@ -978,7 +1033,7 @@ router.post("/patients", async (req, res): Promise<void> => {
         description: `CPF ${formatCpfMask(normalizedCpf!)} processado para cadastro de paciente.`,
       }).catch(() => null);
     }
-    const result = await buildPatientResponse({ ...patientForResponse, user: existingCpfUser }, user.role);
+    const result = await buildPatientResponse({ ...patientForResponse, user: existingCpfUser }, user.role, user.id);
     res.status(existingPatientInClinic ? 200 : 201).json({
       ...result,
       match: "found",
@@ -1031,12 +1086,20 @@ router.post("/patients", async (req, res): Promise<void> => {
         addressCity: addressCity ?? null,
         addressState: addressState ?? null,
         addressZip: addressZip ?? null,
+        gender: gender ?? null,
+        maritalStatus: maritalStatus ?? null,
+        partnerInfo: partnerInfo ?? null,
+        skinColor: skinColor ?? null,
+        birthplace: birthplace ?? null,
+        educationLevel: educationLevel ?? null,
+        profession: profession ?? null,
+        referralSource: referralSource ?? null,
       })
       .returning();
   } catch (err: unknown) {
     await db.delete(usersTable).where(eq(usersTable.id, newUser[0].id)).catch(() => {});
     if (typeof err === "object" && err !== null && "code" in err && (err as { code: string }).code === "23505") {
-      res.status(409).json({ error: "CPF já cadastrado" });
+      res.status(409).json({ error: "CPF jÃ¡ cadastrado" });
       return;
     }
     throw err;
@@ -1044,7 +1107,7 @@ router.post("/patients", async (req, res): Promise<void> => {
 
   await enrollPatientInClinic(newPatient[0].id, creatorClinicId, creatorDoctorId, additionalDoctorIds);
 
-  const result = await buildPatientResponse({ ...newPatient[0], user: newUser[0] }, user.role);
+  const result = await buildPatientResponse({ ...newPatient[0], user: newUser[0] }, user.role, user.id);
 
   if (normalizedCpf) {
     await db.insert(staffEventsTable).values({
@@ -1118,7 +1181,7 @@ router.get("/patients/upcoming-birthdays", async (req, res): Promise<void> => {
       res.json([]);
       return;
     }
-    // Intersect with patients enrolled in the doctor's clinic — fail-closed.
+    // Intersect with patients enrolled in the doctor's clinic â€” fail-closed.
     const clinicEnrollment = await db
       .select({ patientId: patientClinicsTable.patientId })
       .from(patientClinicsTable)
@@ -1186,7 +1249,7 @@ router.post("/patients/:patientId/resend-invite", async (req, res): Promise<void
   }
   const { user } = authResult;
   if (user.role !== "clinic_owner" && user.role !== "profissional_saude" && user.role !== "secretaria") {
-    res.status(403).json({ error: "Apenas donos de clínica, profissionais e secretárias podem reenviar convites" });
+    res.status(403).json({ error: "Apenas donos de clÃ­nica, profissionais e secretÃ¡rias podem reenviar convites" });
     return;
   }
 
@@ -1201,7 +1264,7 @@ router.post("/patients/:patientId/resend-invite", async (req, res): Promise<void
     .limit(1);
 
   if (rows.length === 0) {
-    res.status(404).json({ error: "Paciente não encontrado" });
+    res.status(404).json({ error: "Paciente nÃ£o encontrado" });
     return;
   }
 
@@ -1216,7 +1279,7 @@ router.post("/patients/:patientId/resend-invite", async (req, res): Promise<void
 
   // Guard: if the patient has already set their own password, refuse to overwrite it
   if (!patientUser.isTemporaryPassword) {
-    res.status(409).json({ error: "O paciente já definiu sua própria senha. O convite não pode ser reenviado." });
+    res.status(409).json({ error: "O paciente jÃ¡ definiu sua prÃ³pria senha. O convite nÃ£o pode ser reenviado." });
     return;
   }
 
@@ -1228,7 +1291,7 @@ router.post("/patients/:patientId/resend-invite", async (req, res): Promise<void
       .where(eq(doctorsTable.userId, user.id))
       .limit(1);
     if (doctorRecord.length === 0) {
-      res.status(403).json({ error: "Profissional não encontrado" });
+      res.status(403).json({ error: "Profissional nÃ£o encontrado" });
       return;
     }
     const assignment = await db
@@ -1239,7 +1302,7 @@ router.post("/patients/:patientId/resend-invite", async (req, res): Promise<void
       )
       .limit(1);
     if (assignment.length === 0) {
-      res.status(403).json({ error: "Você não tem acesso a este paciente" });
+      res.status(403).json({ error: "VocÃª nÃ£o tem acesso a este paciente" });
       return;
     }
   }
@@ -1265,7 +1328,7 @@ router.post("/patients/:patientId/resend-invite", async (req, res): Promise<void
     });
   } catch (err) {
     req.log.error({ err, email: patientUser.email }, "Failed to send resend-invite email");
-    // Still return success — the password was reset; clinic staff can relay it manually
+    // Still return success â€” the password was reset; clinic staff can relay it manually
   }
 
   res.json({ success: true });
@@ -1317,9 +1380,9 @@ router.get("/patients/:patientId", async (req, res): Promise<void> => {
     return;
   }
 
-  const result = await buildPatientResponse(patient, authResult.user.role);
+  const result = await buildPatientResponse(patient, authResult.user.role, authResult.user.id);
 
-  // Log all staff accesses to patient data (LGPD Art. 37 — data processing record).
+  // Log all staff accesses to patient data (LGPD Art. 37 â€” data processing record).
   // Always write the audit entry, even when no sensitive fields are populated yet,
   // so the clinic owner has a complete audit trail with no gaps.
   if (authResult.user.role !== "patient") {
@@ -1361,7 +1424,7 @@ router.get("/patients/:patientId", async (req, res): Promise<void> => {
       .catch((err) =>
         req.log.error(
           { err, audit_failure: true, patientId },
-          "LGPD audit write failed — resolveCallerClinicId rejected unexpectedly"
+          "LGPD audit write failed â€” resolveCallerClinicId rejected unexpectedly"
         )
       );
   }
@@ -1409,14 +1472,35 @@ router.patch("/patients/:patientId", async (req, res): Promise<void> => {
     addressCity,
     addressState,
     addressZip,
+    gender,
+    maritalStatus,
+    partnerInfo,
+    skinColor,
+    birthplace,
+    educationLevel,
+    profession,
+    referralSource,
     paymentType,
     insuranceName,
+    programStatus,
+    programEndReason,
   } = parsed.data;
+
+  const contactError = validateContactDocuments({ cpf, phone });
+  if (contactError) {
+    res.status(400).json({ error: contactError });
+    return;
+  }
+
+  if (programStatus !== undefined && authResult.user.role === "patient") {
+    res.status(403).json({ error: "Apenas a equipe pode alterar o status do paciente no programa." });
+    return;
+  }
 
   if (dateOfBirth) {
     const dob = dateOfBirth instanceof Date ? dateOfBirth : new Date(dateOfBirth + "T00:00:00");
     if (dob.getTime() > Date.now()) {
-      res.status(400).json({ error: "Data de nascimento não pode ser futura" });
+      res.status(400).json({ error: "Data de nascimento nÃ£o pode ser futura" });
       return;
     }
   }
@@ -1454,7 +1538,7 @@ router.patch("/patients/:patientId", async (req, res): Promise<void> => {
         .where(and(sql`lower(${usersTable.email}) = ${normalizedEmail}`, ne(usersTable.id, patient.userId)))
         .limit(1);
       if (emailConflict) {
-        res.status(409).json({ error: "Este e-mail já está cadastrado" });
+        res.status(409).json({ error: "Este e-mail jÃ¡ estÃ¡ cadastrado" });
         return;
       }
     }
@@ -1482,7 +1566,7 @@ router.patch("/patients/:patientId", async (req, res): Promise<void> => {
         )
         .limit(1);
       if (cpfConflict) {
-        res.status(409).json({ error: "CPF já cadastrado nesta clínica" });
+        res.status(409).json({ error: "CPF jÃ¡ cadastrado nesta clÃ­nica" });
         return;
       }
     }
@@ -1500,7 +1584,7 @@ router.patch("/patients/:patientId", async (req, res): Promise<void> => {
         .where(eq(usersTable.id, patient.userId));
     } catch (err: unknown) {
       if (emailChanged && typeof err === "object" && err !== null && "code" in err && (err as { code: string }).code === "23505") {
-        res.status(409).json({ error: "Este e-mail já está cadastrado" });
+        res.status(409).json({ error: "Este e-mail jÃ¡ estÃ¡ cadastrado" });
         return;
       }
       throw err;
@@ -1528,7 +1612,24 @@ router.patch("/patients/:patientId", async (req, res): Promise<void> => {
     ...(addressCity !== undefined ? { addressCity } : {}),
     ...(addressState !== undefined ? { addressState } : {}),
     ...(addressZip !== undefined ? { addressZip } : {}),
-    // Payment/insurance is internal admin data — only staff (doctor/clinic_owner/secretaria) may set it.
+    ...(gender !== undefined ? { gender } : {}),
+    ...(maritalStatus !== undefined ? { maritalStatus } : {}),
+    ...(partnerInfo !== undefined ? { partnerInfo } : {}),
+    ...(skinColor !== undefined ? { skinColor } : {}),
+    ...(birthplace !== undefined ? { birthplace } : {}),
+    ...(educationLevel !== undefined ? { educationLevel } : {}),
+    ...(profession !== undefined ? { profession } : {}),
+    ...(referralSource !== undefined ? { referralSource } : {}),
+    ...(programStatus === "former"
+      ? {
+          programStatus,
+          programEndedAt: new Date().toISOString().slice(0, 10),
+          programEndReason: programEndReason?.trim() || null,
+        }
+      : programStatus === "active"
+      ? { programStatus, programEndedAt: null, programEndReason: null }
+      : {}),
+    // Payment/insurance is internal admin data â€” only staff (doctor/clinic_owner/secretaria) may set it.
     ...(paymentType !== undefined && authResult.user.role !== "patient"
       ? { paymentType, insuranceName: paymentType === "convenio" ? (insuranceName ?? null) : null }
       : {}),
@@ -1539,7 +1640,7 @@ router.patch("/patients/:patientId", async (req, res): Promise<void> => {
       await db.update(patientsTable).set(patientUpdates).where(eq(patientsTable.id, patientId));
     } catch (err: unknown) {
       if (typeof err === "object" && err !== null && "code" in err && (err as { code: string }).code === "23505") {
-        res.status(409).json({ error: "CPF já cadastrado nesta clínica" });
+        res.status(409).json({ error: "CPF jÃ¡ cadastrado nesta clÃ­nica" });
         return;
       }
       throw err;
@@ -1553,7 +1654,7 @@ router.patch("/patients/:patientId", async (req, res): Promise<void> => {
     .where(eq(patientsTable.id, patientId))
     .limit(1);
 
-  const result = await buildPatientResponse({ ...rows[0].patient, user: rows[0].user }, authResult.user.role);
+  const result = await buildPatientResponse({ ...rows[0].patient, user: rows[0].user }, authResult.user.role, authResult.user.id);
   res.json(result);
 });
 
@@ -1601,7 +1702,7 @@ router.patch("/patients/:patientId/weight-goal", async (req, res): Promise<void>
     .where(eq(patientsTable.id, patientId))
     .limit(1);
 
-  const result = await buildPatientResponse({ ...rows[0].patient, user: rows[0].user }, authResult.user.role);
+  const result = await buildPatientResponse({ ...rows[0].patient, user: rows[0].user }, authResult.user.role, authResult.user.id);
   res.json(result);
 });
 
@@ -1656,7 +1757,7 @@ router.post("/patients/:patientId/weight-goal/validate", async (req, res): Promi
     .where(eq(patientsTable.id, patientId))
     .limit(1);
 
-  const result = await buildPatientResponse({ ...rows[0].patient, user: rows[0].user }, authResult.user.role);
+  const result = await buildPatientResponse({ ...rows[0].patient, user: rows[0].user }, authResult.user.role, authResult.user.id);
   res.json(result);
 });
 
@@ -1807,7 +1908,7 @@ router.post("/patients/:patientId/doctors", async (req, res): Promise<void> => {
     .where(eq(doctorsTable.id, doctorId))
     .limit(1);
   if (!docRecord || docRecord.clinicId !== ownerClinicId) {
-    res.status(403).json({ error: "Médico não pertence a esta clínica" });
+    res.status(403).json({ error: "MÃ©dico nÃ£o pertence a esta clÃ­nica" });
     return;
   }
 
@@ -1835,7 +1936,7 @@ router.get("/patients/:patientId/nutrition-goals", async (req, res): Promise<voi
 
   const patient = await ensurePatientAccess(authResult.user, patientId, authResult.clinicId);
   if (!patient) {
-    res.status(404).json({ error: "Paciente não encontrado ou sem permissão" });
+    res.status(404).json({ error: "Paciente nÃ£o encontrado ou sem permissÃ£o" });
     return;
   }
 
@@ -1863,7 +1964,7 @@ router.put("/patients/:patientId/nutrition-goals", async (req, res): Promise<voi
   const { user } = authResult;
   const isStaff = user.role === "clinic_owner" || user.role === "profissional_saude";
   if (!isStaff && user.role !== "patient") {
-    res.status(403).json({ error: "Apenas profissionais de saúde ou o próprio paciente podem definir metas nutricionais" });
+    res.status(403).json({ error: "Apenas profissionais de saÃºde ou o prÃ³prio paciente podem definir metas nutricionais" });
     return;
   }
 
@@ -1872,7 +1973,7 @@ router.put("/patients/:patientId/nutrition-goals", async (req, res): Promise<voi
 
   const patient = await ensurePatientAccess(user, patientId, authResult.clinicId);
   if (!patient) {
-    res.status(404).json({ error: "Paciente não encontrado ou sem permissão" });
+    res.status(404).json({ error: "Paciente nÃ£o encontrado ou sem permissÃ£o" });
     return;
   }
 
@@ -1895,7 +1996,7 @@ router.put("/patients/:patientId/nutrition-goals", async (req, res): Promise<voi
   } = parsed.data;
 
   // Patients may only self-adjust their own daily goals (calorie, water,
-  // exercise calorie burn) — all other nutrition fields (macros, meals/day,
+  // exercise calorie burn) â€” all other nutrition fields (macros, meals/day,
   // restrictions, notes) remain staff-only.
   if (!isStaff) {
     const attemptsOtherFields =
@@ -1906,7 +2007,7 @@ router.put("/patients/:patientId/nutrition-goals", async (req, res): Promise<voi
       dietaryRestrictions !== undefined ||
       nutritionNotes !== undefined;
     if (attemptsOtherFields) {
-      res.status(403).json({ error: "Pacientes só podem ajustar suas próprias metas diárias (calorias, água e exercício); as demais metas são definidas pelo profissional de saúde" });
+      res.status(403).json({ error: "Pacientes sÃ³ podem ajustar suas prÃ³prias metas diÃ¡rias (calorias, Ã¡gua e exercÃ­cio); as demais metas sÃ£o definidas pelo profissional de saÃºde" });
       return;
     }
   }
@@ -1975,7 +2076,7 @@ router.delete("/patients/:patientId/doctors/:doctorId", async (req, res): Promis
     .where(eq(doctorsTable.id, doctorId))
     .limit(1);
   if (!docRecord || docRecord.clinicId !== ownerClinicId) {
-    res.status(403).json({ error: "Médico não pertence a esta clínica" });
+    res.status(403).json({ error: "MÃ©dico nÃ£o pertence a esta clÃ­nica" });
     return;
   }
 

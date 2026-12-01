@@ -193,17 +193,4 @@ describe("PATCH /users/me profile update", () => {
     expect(res.status).toBe(400);
     expect(db.update).not.toHaveBeenCalled();
   });
-
-  it("does not allow other roles to edit owner identification fields", async () => {
-    vi.mocked(requireAuth).mockResolvedValue({
-      user: { id: 5, role: "patient" },
-    } as any);
-
-    const res = await request(buildApp())
-      .patch("/users/me")
-      .send({ phone: "(11) 99999-9999" });
-
-    expect(res.status).toBe(403);
-    expect(db.update).not.toHaveBeenCalled();
-  });
 });

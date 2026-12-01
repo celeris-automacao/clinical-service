@@ -1,4 +1,5 @@
-import { pgTable, serial, integer, text, pgEnum, timestamp, date, unique, boolean, numeric } from "drizzle-orm/pg-core";
+import { pgTable, serial, integer, text, pgEnum, timestamp, date, unique, uniqueIndex, boolean, numeric } from "drizzle-orm/pg-core";
+import { sql } from "drizzle-orm";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { doctorsTable, doctorInsurancesTable } from "./doctors";
@@ -118,6 +119,8 @@ export const appointmentsTable = pgTable(
     isPaid: boolean("is_paid").notNull().default(false),
     paymentMethod: appointmentPaymentMethodEnum("payment_method"),
     paidBy: text("paid_by"),
+    payerCpf: text("payer_cpf"),
+    staffNote: text("staff_note"),
     paymentNotes: text("payment_notes"),
     paymentProofUrl: text("payment_proof_url"),
     paymentRecordedAt: timestamp("payment_recorded_at"),
@@ -132,7 +135,10 @@ export const appointmentsTable = pgTable(
   (t) => [
     // Prevents double-booking the exact same doctor/date/startTime slot at the DB level,
     // as a last line of defense on top of the application-level free-slot check.
-    unique("appointments_doctor_date_start_unique").on(t.doctorId, t.date, t.startTime),
+    // Cancelled appointments free the slot, so they are excluded from the constraint.
+    uniqueIndex("appointments_doctor_date_start_active_unique")
+      .on(t.doctorId, t.date, t.startTime)
+      .where(sql`${t.status} <> 'cancelled'`),
   ]
 );
 

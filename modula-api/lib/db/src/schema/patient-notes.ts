@@ -1,4 +1,4 @@
-import { pgTable, serial, integer, text, timestamp } from "drizzle-orm/pg-core";
+import { pgTable, serial, integer, text, timestamp, boolean } from "drizzle-orm/pg-core";
 import { createInsertSchema } from "drizzle-zod";
 import { z } from "zod/v4";
 import { patientsTable } from "./patients";
@@ -10,6 +10,7 @@ export const patientNotesTable = pgTable("patient_notes", {
   authorUserId: integer("author_user_id").notNull().references(() => usersTable.id, { onDelete: "cascade" }),
   authorRole: roleEnum("author_role").notNull(),
   text: text("text").notNull(),
+  isPrivate: boolean("is_private").notNull().default(false),
   createdAt: timestamp("created_at").defaultNow().notNull(),
   updatedAt: timestamp("updated_at").defaultNow().notNull(),
 });

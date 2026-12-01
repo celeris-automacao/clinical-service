@@ -75,12 +75,8 @@ async function resolveCanEdit(
     return ownerClinicId !== undefined && ownerClinicId === goal.clinicId;
   }
   if (user.role === "profissional_saude") {
-    const [myDoctor] = await db
-      .select({ id: doctorsTable.id })
-      .from(doctorsTable)
-      .where(eq(doctorsTable.userId, user.id))
-      .limit(1);
-    return myDoctor !== undefined && myDoctor.id === goal.createdByDoctorId;
+    // Qualquer profissional que acompanha o paciente pode editar, arquivar, concluir ou excluir a meta
+    return ensurePatientAccess(user, goal.patientId, jwtClinicId);
   }
   return false;
 }
@@ -264,7 +260,7 @@ router.patch("/goals/:goalId", async (req, res): Promise<void> => {
 
   const canEdit = await resolveCanEdit(user, goal, authResult.clinicId);
   if (!canEdit) {
-    res.status(403).json({ error: "Apenas quem criou a meta ou o proprietário da clínica pode editá-la" });
+    res.status(403).json({ error: "Apenas profissionais que acompanham o paciente ou o proprietário da clínica podem editá-la" });
     return;
   }
 
@@ -343,7 +339,7 @@ router.delete("/goals/:goalId", async (req, res): Promise<void> => {
 
   const canEdit = await resolveCanEdit(user, goal, authResult.clinicId);
   if (!canEdit) {
-    res.status(403).json({ error: "Apenas quem criou a meta ou o proprietário da clínica pode excluí-la" });
+    res.status(403).json({ error: "Apenas profissionais que acompanham o paciente ou o proprietário da clínica podem excluí-la" });
     return;
   }
 

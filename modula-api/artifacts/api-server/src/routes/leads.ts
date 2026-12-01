@@ -6,7 +6,7 @@ import { CreateLeadBody, UpdateLeadBody, UpdateLeadStageBody } from "@workspace/
 
 const router = Router();
 
-const STAFF_ROLES = new Set(["clinic_owner", "profissional_saude", "secretaria"]);
+const STAFF_ROLES = new Set(["clinic_owner", "secretaria"]);
 
 const STAGE_LABELS: Record<string, string> = {
   novo: "Novo",

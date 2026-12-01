@@ -18,6 +18,7 @@ export * from "./exercise-entries";
 export * from "./clinics";
 export * from "./appointments";
 export * from "./patient-notes";
+export * from "./patient-team-messages";
 export * from "./leads";
 export * from "./commercial-leads";
 export * from "./clinic-public-page";

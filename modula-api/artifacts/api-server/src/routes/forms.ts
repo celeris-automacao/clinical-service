@@ -55,6 +55,8 @@ function buildFormDetailResponse(form: typeof formsTable.$inferSelect & { questi
     description: form.description ?? null,
     isMandatory: form.isMandatory,
     isActive: form.isActive,
+    mediaUrl: form.mediaUrl ?? null,
+    mediaType: form.mediaType ?? null,
     questions: form.questions.map((q) => ({
       id: q.id,
       formId: q.formId,
@@ -98,6 +100,8 @@ router.get("/forms", async (req, res): Promise<void> => {
       description: form.description ?? null,
       isMandatory: form.isMandatory,
       isActive: form.isActive,
+      mediaUrl: form.mediaUrl ?? null,
+      mediaType: form.mediaType ?? null,
       questionCount: Number(qCount),
       responseCount: Number(rCount),
       createdAt: form.createdAt.toISOString(),
@@ -113,6 +117,8 @@ const CreateFormSchema = z.object({
   description: z.string().optional(),
   isMandatory: z.boolean().optional().default(false),
   isActive: z.boolean().optional().default(true),
+  mediaUrl: z.string().nullable().optional(),
+  mediaType: z.enum(["image", "video"]).nullable().optional(),
 });
 
 router.post("/forms", async (req, res): Promise<void> => {
@@ -132,7 +138,7 @@ router.post("/forms", async (req, res): Promise<void> => {
 
   const [form] = await db
     .insert(formsTable)
-    .values({ clinicId, createdByUserId: user.id, title: parsed.data.title, description: parsed.data.description ?? null, isMandatory: parsed.data.isMandatory, isActive: parsed.data.isActive })
+    .values({ clinicId, createdByUserId: user.id, title: parsed.data.title, description: parsed.data.description ?? null, isMandatory: parsed.data.isMandatory, isActive: parsed.data.isActive, mediaUrl: parsed.data.mediaUrl ?? null, mediaType: parsed.data.mediaUrl ? parsed.data.mediaType ?? null : null })
     .returning();
 
   const full = await getFormWithQuestions(form!.id);
@@ -163,6 +169,8 @@ const UpdateFormSchema = z.object({
   description: z.union([z.string(), z.null()]).optional(),
   isMandatory: z.boolean().optional(),
   isActive: z.boolean().optional(),
+  mediaUrl: z.string().nullable().optional(),
+  mediaType: z.enum(["image", "video"]).nullable().optional(),
 });
 
 router.put("/forms/:formId", async (req, res): Promise<void> => {
@@ -189,6 +197,10 @@ router.put("/forms/:formId", async (req, res): Promise<void> => {
   if (parsed.data.description !== undefined) updates.description = parsed.data.description;
   if (parsed.data.isMandatory !== undefined) updates.isMandatory = parsed.data.isMandatory;
   if (parsed.data.isActive !== undefined) updates.isActive = parsed.data.isActive;
+  if (parsed.data.mediaUrl !== undefined) {
+    updates.mediaUrl = parsed.data.mediaUrl;
+    updates.mediaType = parsed.data.mediaUrl ? parsed.data.mediaType ?? null : null;
+  }
 
   await db.update(formsTable).set(updates).where(eq(formsTable.id, formId));
 
@@ -525,6 +537,8 @@ async function buildPatientFormsResponse(
       description: form.description ?? null,
       isMandatory: form.isMandatory,
       isActive: form.isActive,
+      mediaUrl: form.mediaUrl ?? null,
+      mediaType: form.mediaType ?? null,
       answered: !!response,
       submittedAt: response ? response.submittedAt.toISOString() : null,
       questions: (questionsMap.get(form.id) ?? []).map((q) => ({

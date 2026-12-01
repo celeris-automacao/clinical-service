@@ -23,6 +23,7 @@ export const messagesTable = pgTable("messages", {
   content: text("content").notNull(),
   attachments: jsonb("attachments").$type<MessageAttachment[]>().notNull().default([]),
   readAt: timestamp("read_at", { withTimezone: true }),
+  editedAt: timestamp("edited_at", { withTimezone: true }),
   createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
 });
 
