@@ -60,6 +60,11 @@ async function getStorageReferences(path: string): Promise<StorageReference[]> {
     UNION ALL
     SELECT 'patient', patient_id FROM check_ins WHERE exercise_photo_url = ${path}
     UNION ALL
+    SELECT 'patient', patient_id FROM patient_notes
+      WHERE attachments @> jsonb_build_array(jsonb_build_object('path', ${path}::text))
+    UNION ALL
+    SELECT 'clinic', clinic_id FROM forms WHERE media_url = ${path}
+    UNION ALL
     SELECT 'patient', patient_id FROM calorie_entries WHERE photo_url = ${path}
     UNION ALL
     SELECT 'patient', patient_id FROM exercise_entries WHERE photo_url = ${path}

@@ -8,12 +8,12 @@ import { db, carePackagePromotionUploadsTable } from "@workspace/db";
 import { ObjectStorageService, ObjectNotFoundError } from "../lib/objectStorage";
 import { requireAuth, isError, resolveCallerClinicId } from "../lib/auth-helpers";
 import { canReadStorageObject, isValidStorageObjectPath } from "../lib/storage-access";
-import { matchesUploadType, readStorageTicket, saveDiskObject, usesDiskStorage } from "../lib/diskStorage";
+import { matchesUploadType, OFFICE_TYPES, readStorageTicket, saveDiskObject, usesDiskStorage } from "../lib/diskStorage";
 
 const router: IRouter = Router();
 const objectStorageService = new ObjectStorageService();
 
-router.put("/storage/disk-upload", raw({ type: () => true, limit: "10mb" }), async (req, res): Promise<void> => {
+router.put("/storage/disk-upload", raw({ type: () => true, limit: "50mb" }), async (req, res): Promise<void> => {
   if (!usesDiskStorage()) { res.status(404).json({ error: "Not found" }); return; }
   const ticket = readStorageTicket(req.query.ticket, "PUT");
   if (!ticket) { res.status(403).json({ error: "Invalid or expired upload URL" }); return; }
@@ -83,9 +83,14 @@ router.post("/storage/uploads/request-url", async (req: Request, res: Response) 
 
   try {
     const { size, contentType } = parsed.data;
-    if (!Number.isSafeInteger(size) || size <= 0 || size > 10 * 1024 * 1024
-      || !["image/png", "image/jpeg", "image/webp", "application/pdf"].includes(contentType)) {
-      res.status(400).json({ error: "Use JPG, PNG, WEBP ou PDF de até 10 MB." });
+    const isVideo = contentType.startsWith("video/");
+    const allowedContentTypes = [
+      "image/png", "image/jpeg", "image/webp", "application/pdf",
+      "video/mp4", "video/webm", "video/quicktime", ...OFFICE_TYPES,
+    ];
+    if (!Number.isSafeInteger(size) || size <= 0 || size > (isVideo ? 50 : 10) * 1024 * 1024
+      || !allowedContentTypes.includes(contentType)) {
+      res.status(400).json({ error: "Use imagem, PDF, DOCX/XLSX (até 10 MB) ou vídeo MP4/WEBM/MOV (até 50 MB)." });
       return;
     }
     let promotionClinicId: number | null = null;

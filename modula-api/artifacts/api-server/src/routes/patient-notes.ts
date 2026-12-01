@@ -17,6 +17,7 @@ async function buildNoteResponse(note: typeof patientNotesTable.$inferSelect) {
     authorRole: note.authorRole,
     authorName: author?.name ?? "",
     text: note.text,
+    attachments: note.attachments ?? [],
     isPrivate: note.isPrivate,
     createdAt: note.createdAt.toISOString(),
     updatedAt: note.updatedAt.toISOString(),
@@ -76,7 +77,7 @@ router.post("/patient-notes", async (req, res): Promise<void> => {
     res.status(400).json({ error: parsed.error.message });
     return;
   }
-  const { patientId, text, isPrivate } = parsed.data;
+  const { patientId, text, isPrivate, attachments } = parsed.data;
 
   const allowed = await ensurePatientAccess(user, patientId, authResult.clinicId);
   if (!allowed) {
@@ -86,7 +87,7 @@ router.post("/patient-notes", async (req, res): Promise<void> => {
 
   const [inserted] = await db
     .insert(patientNotesTable)
-    .values({ patientId, authorUserId: user.id, authorRole: user.role, text, isPrivate: isPrivate ?? false })
+    .values({ patientId, authorUserId: user.id, authorRole: user.role, text, isPrivate: isPrivate ?? false, attachments: attachments ?? [] })
     .returning();
 
   const [patientUser] = await db
@@ -141,6 +142,7 @@ router.patch("/patient-notes/:noteId", async (req, res): Promise<void> => {
     .update(patientNotesTable)
     .set({
       text: parsed.data.text,
+      ...(parsed.data.attachments !== undefined ? { attachments: parsed.data.attachments } : {}),
       updatedAt: new Date(),
       ...(parsed.data.isPrivate !== undefined && note.authorUserId === user.id
         ? { isPrivate: parsed.data.isPrivate }

@@ -5199,7 +5199,13 @@ export const ListPatientNotesResponse = zod.array(ListPatientNotesResponseItem)
 export const CreatePatientNoteBody = zod.object({
   "patientId": zod.number(),
   "text": zod.string().min(1),
-  "isPrivate": zod.boolean().optional()
+  "isPrivate": zod.boolean().optional(),
+  "attachments": zod.array(zod.object({
+  "path": zod.string().startsWith("/objects/"),
+  "name": zod.string().min(1).max(255),
+  "contentType": zod.string().min(1).max(255),
+  "size": zod.number().int().min(0)
+})).max(10).optional()
 })
 
 export const CreatePatientNoteResponse = zod.object({
@@ -5226,7 +5232,13 @@ export const UpdatePatientNoteParams = zod.object({
 
 export const UpdatePatientNoteBody = zod.object({
   "text": zod.string().min(1),
-  "isPrivate": zod.boolean().optional()
+  "isPrivate": zod.boolean().optional(),
+  "attachments": zod.array(zod.object({
+  "path": zod.string().startsWith("/objects/"),
+  "name": zod.string().min(1).max(255),
+  "contentType": zod.string().min(1).max(255),
+  "size": zod.number().int().min(0)
+})).max(10).optional()
 })
 
 export const UpdatePatientNoteResponse = zod.object({

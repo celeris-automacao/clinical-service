@@ -77,8 +77,16 @@ export function matchesUploadType(data: Buffer, contentType: string) {
   if (contentType === "image/jpeg") return data.length >= 3 && data[0] === 255 && data[1] === 216 && data[2] === 255;
   if (contentType === "image/webp") return data.subarray(0, 4).toString() === "RIFF" && data.subarray(8, 12).toString() === "WEBP";
   if (contentType === "application/pdf") return data.subarray(0, 5).toString() === "%PDF-";
+  if (contentType === "video/mp4" || contentType === "video/quicktime") return data.length >= 12 && data.subarray(4, 8).toString() === "ftyp";
+  if (contentType === "video/webm") return data.length >= 4 && data.readUInt32BE(0) === 0x1a45dfa3;
+  if (OFFICE_TYPES.has(contentType)) return data.length >= 4 && data.readUInt32BE(0) === 0x504b0304;
   return false;
 }
+
+export const OFFICE_TYPES = new Set([
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+]);
 
 export class DiskObject {
   constructor(readonly objectPath: string) {}
