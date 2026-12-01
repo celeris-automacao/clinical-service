@@ -1,0 +1,2 @@
+ALTER TABLE forms ADD COLUMN IF NOT EXISTS media_url text;
+ALTER TABLE forms ADD COLUMN IF NOT EXISTS media_type text;
